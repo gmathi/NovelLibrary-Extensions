@@ -6,9 +6,11 @@ import io.github.gmathi.novellibrary.model.source.filter.FilterList
 import io.github.gmathi.novellibrary.model.source.online.ParsedHttpSource
 import io.github.gmathi.novellibrary.network.GET
 import io.github.gmathi.novellibrary.util.Exceptions.NOT_USED
+import io.github.gmathi.novellibrary.util.network.asJsoup
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -202,7 +204,68 @@ class RoyalRoad : ParsedHttpSource() {
     //endregion
 
     //region Chapters
-    override fun chapterListSelector() = "table#chapters tr.chapter-row td:first-child a[href]"
+    override fun chapterListParse(
+        novel: Novel,
+        response: Response,
+    ): List<WebPage> {
+        val document = response.asJsoup()
+        val scriptContent =
+            document
+                .select("script")
+                .firstOrNull {
+                    it.data().contains("window.chapters") ||
+                        it.html().contains("window.chapters")
+                }?.let { it.data().ifBlank { it.html() } }
+                ?: throw Exception("window.chapters not found")
+
+        val match =
+            Regex(
+                """window\.chapters\s*=\s*(\[.*?]);""",
+                RegexOption.DOT_MATCHES_ALL,
+            ).find(scriptContent)
+                ?: throw Exception("Could not extract chapters JSON")
+
+        val jsonArray = org.json.JSONArray(match.groupValues[1])
+
+        val chapters = mutableListOf<Pair<Long, WebPage>>()
+
+        for (i in 0 until jsonArray.length()) {
+            val chapter = jsonArray.getJSONObject(i)
+
+            val title = chapter.getString("title")
+            val chapterUrl = chapter.getString("url")
+            val order = chapter.optLong("order", i.toLong())
+
+            val absoluteUrl =
+                document
+                    .absUrl("href") // Not used for resolving chapter URLs
+                    .let {
+                        java.net
+                            .URI(novel.url)
+                            .resolve(chapterUrl)
+                            .toString()
+                    }
+
+            chapters.add(
+                order to
+                    WebPage(
+                        url = absoluteUrl,
+                        chapterName = title,
+                    ),
+            )
+        }
+
+        chapters
+            .sortedBy { it.first }
+            .mapIndexed { index, entry ->
+                entry.second.apply {
+                    orderId = index.toLong() + 1L
+                }
+            }
+        return chapters.map { it.second }
+    }
+
+    override fun chapterListSelector() = "a[href*='/chapter/']"
 
     override fun chapterFromElement(element: Element) = WebPage(element.absUrl("href"), element.text())
 
